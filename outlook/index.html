@@ -46,7 +46,7 @@
 <div id="zoom"></div>
 <div id="ind"><b></b><span id="timer">0:00</span></div>
 <button id="rec" class="btn" aria-label="Record"><i></i></button>
-<div id="sizebox" class="btn"><span id="sizelbl"></span><input id="size" type="range" min="1" max="4.8" step="0.05"></div>
+<div id="sizebox" class="btn"><span id="sizelbl"></span><input id="size" type="range" min="1" max="4.8" step="0.05"><span id="puflbl"></span><input id="puff" type="range" min="1" max="2.4" step="0.05"></div>
 <div id="toast"></div>
 <div id="msg"><div id="msgtext"></div><button id="msgbtn">Try again</button></div>
 <div id="review">
@@ -75,6 +75,8 @@ const maskCv = document.createElement("canvas");
 let maskReady = false;
 const HOLES = [[520, 430, 88, 50], [790, 430, 88, 50], [655, 700, 127, 55]];
 const OV_W = 1280, OV_H = 1191, ANCHOR = [655, 480];
+let puff = 1.5;                          // eye/mouth bulge: hole size and magnification
+try { const v = parseFloat(localStorage.getItem("puff1")); if (v >= 1 && v <= 2.4) puff = v; } catch {}
 let maskGap = 2.8;                       // mask width measured in "eye gaps" (distance between the two eyes)
 try { const v = parseFloat(localStorage.getItem("maskGap2")); if (v >= 1 && v <= 4.8) maskGap = v; } catch {}
 function buildMask() {
@@ -85,7 +87,7 @@ function buildMask() {
   c.clearRect(0, 0, OV_W, OV_H);
   c.save(); c.translate(ANCHOR[0] * (1 - k), ANCHOR[1] * (1 - k)); c.scale(k, k); c.drawImage(baseImg, 0, 0); c.restore();
   c.globalCompositeOperation = "destination-out"; c.filter = "blur(3px)";
-  for (const [x, y, rx, ry] of HOLES) { c.beginPath(); c.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); c.fill(); }
+  for (const [x, y, rx, ry] of HOLES) { c.beginPath(); c.ellipse(x, y, rx * puff, ry * puff, 0, 0, Math.PI * 2); c.fill(); }
   c.filter = "none"; c.globalCompositeOperation = "source-over";
   maskReady = true;
 }
@@ -216,16 +218,37 @@ function smooth(next) {
   }
 }
 
-function drawOverlay(alpha) {
+function maskMatrix() {
   const [L, R, M] = pts;
   const ex = [(R[0] - L[0]) / HOLE_EYE_DIST, (R[1] - L[1]) / HOLE_EYE_DIST];
   const mid = [(L[0] + R[0]) / 2, (L[1] + R[1]) / 2];
   const ey = [(M[0] - mid[0]) / (HM[1] - HL[1]), (M[1] - mid[1]) / (HM[1] - HL[1])];
   const ox = (HL[0] + HR[0]) / 2, oy = HL[1];
-  const tx = mid[0] - (ex[0] * ox + ey[0] * oy), ty = mid[1] - (ex[1] * ox + ey[1] * oy);
+  return [ex[0], ex[1], ey[0], ey[1], mid[0] - (ex[0] * ox + ey[0] * oy), mid[1] - (ex[1] * ox + ey[1] * oy)];
+}
+
+// magnify eyes and mouth inside their (enlarged) holes
+function drawPuff(alpha) {
+  if (puff <= 1.001) return;
+  const m = maskMatrix(), sc = Math.hypot(m[0], m[1]);
+  const [L, R, M] = pts, centers = [L, R, M];
+  HOLES.forEach(([hx, hy, rx, ry], i) => {
+    const c = centers[i], half = Math.max(rx, ry) * puff * sc, src = half / puff;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+    ctx.beginPath(); ctx.ellipse(hx, hy, rx * puff, ry * puff, 0, 0, Math.PI * 2); ctx.clip();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(stage, c[0] - src, c[1] - src, src * 2, src * 2, c[0] - half, c[1] - half, half * 2, half * 2);
+    ctx.restore();
+  });
+}
+
+function drawOverlay(alpha) {
+  const m = maskMatrix();
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.setTransform(ex[0], ex[1], ey[0], ey[1], tx, ty);
+  ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
   ctx.drawImage(maskCv, 0, 0);
   ctx.restore();
 }
@@ -249,7 +272,7 @@ function frame() {
 
   const show = pts && misses < 8 && maskReady;
   fade += ((show ? 1 : 0) - fade) * 0.5;
-  if (show || fade > 0.02) { if (pts) drawOverlay(show ? 1 : fade); }
+  if ((show || fade > 0.02) && pts) { const al = show ? 1 : fade; drawPuff(al); drawOverlay(al); }
 }
 
 // ---------- recording ----------
@@ -295,6 +318,11 @@ function onRecStop() {
 }
 
 // ---------- UI ----------
+const puffEl = $("puff"), puffLbl = $("puflbl");
+puffEl.value = puff;
+const showPuff = () => puffLbl.textContent = "Eyes & mouth bulge: " + puff.toFixed(2) + "x";
+showPuff();
+puffEl.oninput = () => { puff = parseFloat(puffEl.value); showPuff(); buildMask(); try { localStorage.setItem("puff1", puff); } catch {} };
 const sizeEl = $("size"), sizeLbl = $("sizelbl");
 sizeEl.value = maskGap;
 const showGap = () => sizeLbl.textContent = "Mask width: " + maskGap.toFixed(2) + " eye-gaps (" + Math.round(maskGap * HOLE_EYE_DIST / OV_W * 100) + "% of original)";
