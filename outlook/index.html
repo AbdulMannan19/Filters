@@ -75,8 +75,8 @@ const maskCv = document.createElement("canvas");
 let maskReady = false;
 const HOLES = [[520, 430, 88, 50], [790, 430, 88, 50], [655, 700, 127, 55]];
 const OV_W = 1280, OV_H = 1191, ANCHOR = [655, 480];
-let maskGap = 1.4;                       // mask width measured in "eye gaps" (distance between the two eyes)
-try { const v = parseFloat(localStorage.getItem("maskGap")); if (v >= 1 && v <= 4.8) maskGap = v; } catch {}
+let maskGap = 2.8;                       // mask width measured in "eye gaps" (distance between the two eyes)
+try { const v = parseFloat(localStorage.getItem("maskGap2")); if (v >= 1 && v <= 4.8) maskGap = v; } catch {}
 function buildMask() {
   if (!baseImg.complete || !baseImg.naturalWidth) return;
   const k = maskGap * HOLE_EYE_DIST / OV_W;
@@ -296,7 +296,7 @@ const sizeEl = $("size"), sizeLbl = $("sizelbl");
 sizeEl.value = maskGap;
 const showGap = () => sizeLbl.textContent = "Mask width: " + maskGap.toFixed(2) + " eye-gaps (" + Math.round(maskGap * HOLE_EYE_DIST / OV_W * 100) + "% of original)";
 showGap();
-sizeEl.oninput = () => { maskGap = parseFloat(sizeEl.value); showGap(); buildMask(); try { localStorage.setItem("maskGap", maskGap); } catch {} };
+sizeEl.oninput = () => { maskGap = parseFloat(sizeEl.value); showGap(); buildMask(); try { localStorage.setItem("maskGap2", maskGap); } catch {} };
 $("rec").onclick = () => (recorder && recorder.state === "recording") ? stopRec() : startRec();
 $("flip").onclick = async () => { if (devices.length > 1) { devIdx = (devIdx + 1) % devices.length; await startCamera(devices[devIdx].deviceId); } else toast("Only one camera available"); };
 $("hide").onclick = () => { document.body.classList.add("clean"); toast("Double-tap to show UI", 1500); };
