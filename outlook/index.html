@@ -7,7 +7,7 @@
 <title>Outlook Filter Cam</title>
 <style>
   html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#fff;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
-  #stage{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+  #stage{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
   #video{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none}
   .btn{position:fixed;border:0;border-radius:999px;background:rgba(0,0,0,.45);color:#fff;font-size:14px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
   #flip{top:calc(env(safe-area-inset-top) + 14px);left:14px;width:44px;height:44px;font-size:20px}
@@ -17,6 +17,9 @@
   #rec.on i{width:28px;height:28px;border-radius:6px}
   #sizebox{bottom:calc(env(safe-area-inset-bottom) + 120px);left:16px;right:16px;border-radius:14px;padding:8px 14px;font-size:13px;display:flex;flex-direction:column;gap:4px}
   #sizebox input{width:100%}
+  #zoom{position:fixed;top:calc(env(safe-area-inset-top) + 70px);left:14px;display:flex;flex-direction:column;gap:8px}
+  .zb{position:static!important;width:44px;height:44px;font-size:13px}
+  body.clean #zoom{display:none}
   #ind{position:fixed;top:calc(env(safe-area-inset-top) + 20px);left:50%;transform:translateX(-50%);display:none;align-items:center;gap:8px;font-variant-numeric:tabular-nums;font-size:15px;background:rgba(0,0,0,.4);padding:4px 10px;border-radius:999px}
   #ind.on{display:flex}
   #ind b{width:10px;height:10px;border-radius:50%;background:#e5232b;animation:bl 1s infinite}
@@ -40,6 +43,7 @@
 <video id="video" playsinline muted autoplay></video>
 <button id="flip" class="btn" aria-label="Flip camera">⟲</button>
 <button id="hide" class="btn">Hide UI</button>
+<div id="zoom"></div>
 <div id="ind"><b></b><span id="timer">0:00</span></div>
 <button id="rec" class="btn" aria-label="Record"><i></i></button>
 <div id="sizebox" class="btn"><span id="sizelbl"></span><input id="size" type="range" min="1" max="4.8" step="0.05"></div>
@@ -62,7 +66,7 @@ const $ = id => document.getElementById(id);
 const stage = $("stage"), ctx = stage.getContext("2d", { alpha: false });
 const video = $("video");
 
-let facing = "user", stream = null, landmarker = null;
+let stream = null, landmarker = null;
 let recorder = null, chunks = [], recStart = 0, recTimerId = 0;
 let pts = null, misses = 99, lastTime = -1, fade = 0;
 
@@ -93,31 +97,50 @@ function hideMsg() { $("msg").classList.remove("on"); }
 function toast(t, ms = 1800) { const e = $("toast"); e.textContent = t; e.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = "none", ms); }
 
 // ---------- camera ----------
-async function startCamera() {
+let devices = [], devIdx = -1, isFront = true, zoomCaps = null;
+async function startCamera(deviceId) {
   hideMsg();
   if (!navigator.mediaDevices?.getUserMedia) { showMsg("Camera needs a secure (https) page in a modern browser.", false); return; }
   stream?.getTracks().forEach(t => t.stop());
+  const vid = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: "user" } };
+  const res = { width: { ideal: 1080 }, height: { ideal: 1440 }, frameRate: { ideal: 30 } };   // 3:4 = full sensor field of view (no digital crop)
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: facing }, width: { ideal: 720 }, height: { ideal: 1280 }, frameRate: { ideal: 30 } },
-      audio: { echoCancellation: false, noiseSuppression: false }
-    });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { ...vid, ...res }, audio: { echoCancellation: false, noiseSuppression: false } });
   } catch (e) {
-    try { // retry without mic
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facing }, width: { ideal: 720 }, height: { ideal: 1280 } }, audio: false });
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { ...vid, ...res }, audio: false });
       toast("Mic denied: videos will have no sound", 3000);
     } catch (e2) {
       showMsg("Camera access was denied. Allow camera in your browser's site settings, then tap Try again.", true);
       return;
     }
   }
+  const track = stream.getVideoTracks()[0], st = track.getSettings();
+  isFront = st.facingMode ? st.facingMode === "user" : !/back|rear|environment/i.test(track.label);
+  try { devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput"); devIdx = devices.findIndex(d => d.deviceId === st.deviceId); } catch {}
+  setupZoom(track);
   video.srcObject = stream;
   await video.play().catch(() => {});
   await new Promise(r => video.videoWidth ? r() : video.addEventListener("loadedmetadata", r, { once: true }));
-  const s = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+  const s = Math.min(1, 1440 / Math.max(video.videoWidth, video.videoHeight));
   stage.width = Math.round(video.videoWidth * s);
   stage.height = Math.round(video.videoHeight * s);
   pts = null; misses = 99; lastTime = -1;
+  toast((track.label || "camera") + " · " + video.videoWidth + "×" + video.videoHeight, 2500);
+}
+function setupZoom(track) {
+  const z = $("zoom"); z.innerHTML = ""; zoomCaps = null;
+  const caps = track.getCapabilities ? track.getCapabilities() : {};
+  if (!caps.zoom) return;
+  zoomCaps = caps.zoom;
+  const opts = [0.5, 0.6, 1, 2].filter(v => v >= caps.zoom.min - 1e-6 && v <= caps.zoom.max + 1e-6);
+  if (!opts.includes(1)) opts.unshift(Math.max(1, caps.zoom.min));
+  for (const v of opts) {
+    const b = document.createElement("button"); b.className = "btn zb"; b.textContent = v + "x";
+    b.onclick = async () => { try { await track.applyConstraints({ advanced: [{ zoom: v }] }); } catch (e) { toast("Zoom " + v + "x not supported"); } };
+    z.appendChild(b);
+  }
+  track.applyConstraints({ advanced: [{ zoom: Math.max(1, caps.zoom.min) }] }).catch(() => {});
 }
 
 // ---------- face tracking ----------
@@ -153,7 +176,7 @@ async function initLandmarker() {
 
 const avg = (a, b) => [(a.x + b.x) / 2, (a.y + b.y) / 2];
 const mix = (a, b, t) => [a[0] * (1 - t) + b[0] * t, a[1] * (1 - t) + b[1] * t];
-const mirror = () => facing === "user";
+const mirror = () => isFront;
 
 function facePoints(lm) {
   const W = stage.width, H = stage.height, m = mirror();
@@ -275,7 +298,7 @@ const showGap = () => sizeLbl.textContent = "Mask width: " + maskGap.toFixed(2) 
 showGap();
 sizeEl.oninput = () => { maskGap = parseFloat(sizeEl.value); showGap(); buildMask(); try { localStorage.setItem("maskGap", maskGap); } catch {} };
 $("rec").onclick = () => (recorder && recorder.state === "recording") ? stopRec() : startRec();
-$("flip").onclick = async () => { facing = facing === "user" ? "environment" : "user"; await startCamera(); };
+$("flip").onclick = async () => { if (devices.length > 1) { devIdx = (devIdx + 1) % devices.length; await startCamera(devices[devIdx].deviceId); } else toast("Only one camera available"); };
 $("hide").onclick = () => { document.body.classList.add("clean"); toast("Double-tap to show UI", 1500); };
 let lastTap = 0;
 document.addEventListener("pointerup", e => {
@@ -286,7 +309,7 @@ document.addEventListener("pointerup", e => {
 new MutationObserver(() => {}).observe(document.body, { attributes: true });
 $("rvclose").onclick = () => { $("review").classList.remove("on"); $("rv").pause(); };
 $("rvshare").onclick = () => navigator.share({ files: [lastFile] }).catch(() => {});
-$("msgbtn").onclick = startCamera;
+$("msgbtn").onclick = () => startCamera();
 
 let wake = null;
 async function keepAwake() { try { wake = await navigator.wakeLock?.request("screen"); } catch {} }
